@@ -3,6 +3,13 @@ name: Release shared libraries
 # Publishes the cdylib build of tinyasr as per-platform assets for the
 # Console server, which dlopens it at runtime (same pattern as fff/cua).
 # Tag a release to publish; asset names are libtinyasr-<os>-<arch>.{so,dylib}.
+#
+# One build function per OS: the Linux job cross-compiles both arches with
+# cargo-zigbuild (no qemu; zig cc targets each arch natively), and the
+# single macOS runner cross-compiles both Darwin arches. macos-13 (Intel)
+# runners are retired, so x86_64 needs cross-compilation either way.
+# Each arch lands in out/<asset> only once it succeeds, so one failing
+# neither stops the other nor publishes a partial set.
 
 on:
   push:
@@ -12,39 +19,76 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: tinyasr-release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  build:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            asset: libtinyasr-linux-x64.so
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            asset: libtinyasr-linux-arm64.so
-          # macos-13 (Intel) runners are retired; cross-compile x86_64 from
-          # Apple Silicon instead, which needs no Intel hardware.
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-            asset: libtinyasr-macos-x64.dylib
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            asset: libtinyasr-macos-arm64.dylib
+  build-linux:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install target
-        run: rustup target add ${{ matrix.target }}
-      - name: Build cdylib
-        run: cargo build --release --target ${{ matrix.target }} --features c-api
-      - name: Stage asset
+      - name: Install cargo-zigbuild
         run: |
-          ext=so; case "${{ matrix.target }}" in *darwin*) ext=dylib;; esac
-          cp "target/${{ matrix.target }}/release/libtinyasr.$ext" "${{ matrix.asset }}"
-          if [ "$ext" = dylib ]; then codesign --force --sign - "${{ matrix.asset }}" || true; fi
-      - name: Upload to release
+          pip install --quiet cargo-zigbuild ziglang
+          cargo zigbuild --version
+      - name: Build and stage both Linux arches
+        run: |
+          build() {
+            local target="$1" asset="$2"
+            local tmp; tmp="$(mktemp -d)"
+            cargo zigbuild --release --target "$target" --features c-api
+            cp "target/$target/release/libtinyasr.so" "$tmp/$asset"
+            mkdir -p out && mv "$tmp" "out/$asset"
+          }
+          failed=0
+          set +e
+          (set -euo pipefail; build x86_64-unknown-linux-gnu libtinyasr-linux-x64.so)
+          [[ $? -eq 0 ]] || failed=1
+          (set -euo pipefail; build aarch64-unknown-linux-gnu libtinyasr-linux-arm64.so)
+          [[ $? -eq 0 ]] || failed=1
+          exit "$failed"
+      - name: Upload linux-x64 asset
         uses: softprops/action-gh-release@v2
+        if: ${{ !cancelled() && hashFiles('out/libtinyasr-linux-x64.so/*') != '' }}
         with:
-          files: ${{ matrix.asset }}
+          files: out/libtinyasr-linux-x64.so/*
+      - name: Upload linux-arm64 asset
+        uses: softprops/action-gh-release@v2
+        if: ${{ !cancelled() && hashFiles('out/libtinyasr-linux-arm64.so/*') != '' }}
+        with:
+          files: out/libtinyasr-linux-arm64.so/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install targets
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Build and stage both macOS arches
+        run: |
+          build() {
+            local target="$1" asset="$2"
+            local tmp; tmp="$(mktemp -d)"
+            cargo build --release --target "$target" --features c-api
+            cp "target/$target/release/libtinyasr.dylib" "$tmp/$asset"
+            codesign --force --sign - "$tmp/$asset" || true
+            mkdir -p out && mv "$tmp" "out/$asset"
+          }
+          failed=0
+          set +e
+          (set -euo pipefail; build x86_64-apple-darwin libtinyasr-macos-x64.dylib)
+          [[ $? -eq 0 ]] || failed=1
+          (set -euo pipefail; build aarch64-apple-darwin libtinyasr-macos-arm64.dylib)
+          [[ $? -eq 0 ]] || failed=1
+          exit "$failed"
+      - name: Upload macos-x64 asset
+        uses: softprops/action-gh-release@v2
+        if: ${{ !cancelled() && hashFiles('out/libtinyasr-macos-x64.dylib/*') != '' }}
+        with:
+          files: out/libtinyasr-macos-x64.dylib/*
+      - name: Upload macos-arm64 asset
+        uses: softprops/action-gh-release@v2
+        if: ${{ !cancelled() && hashFiles('out/libtinyasr-macos-arm64.dylib/*') != '' }}
+        with:
+          files: out/libtinyasr-macos-arm64.dylib/*
