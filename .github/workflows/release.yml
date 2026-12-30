@@ -31,7 +31,7 @@ jobs:
       - name: Install cargo-zigbuild
         run: |
           pip install --quiet cargo-zigbuild ziglang
-          cargo zigbuild --version
+          cargo zigbuild --help >/dev/null
       - name: Build and stage both Linux arches
         run: |
           build() {
