@@ -22,10 +22,12 @@ jobs:
           - runner: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             asset: libtinyasr-linux-x64.so
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             asset: libtinyasr-linux-arm64.so
-          - runner: macos-13
+          # macos-13 (Intel) runners are retired; cross-compile x86_64 from
+          # Apple Silicon instead, which needs no Intel hardware.
+          - runner: macos-latest
             target: x86_64-apple-darwin
             asset: libtinyasr-macos-x64.dylib
           - runner: macos-latest
