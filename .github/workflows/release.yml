@@ -1,0 +1,48 @@
+name: Release shared libraries
+
+# Publishes the cdylib build of tinyasr as per-platform assets for the
+# Console server, which dlopens it at runtime (same pattern as fff/cua).
+# Tag a release to publish; asset names are libtinyasr-<os>-<arch>.{so,dylib}.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            asset: libtinyasr-linux-x64.so
+          - runner: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            asset: libtinyasr-linux-arm64.so
+          - runner: macos-13
+            target: x86_64-apple-darwin
+            asset: libtinyasr-macos-x64.dylib
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            asset: libtinyasr-macos-arm64.dylib
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install target
+        run: rustup target add ${{ matrix.target }}
+      - name: Build cdylib
+        run: cargo build --release --target ${{ matrix.target }} --features c-api
+      - name: Stage asset
+        run: |
+          ext=so; case "${{ matrix.target }}" in *darwin*) ext=dylib;; esac
+          cp "target/${{ matrix.target }}/release/libtinyasr.$ext" "${{ matrix.asset }}"
+          if [ "$ext" = dylib ]; then codesign --force --sign - "${{ matrix.asset }}" || true; fi
+      - name: Upload to release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.asset }}
